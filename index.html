@@ -32,6 +32,7 @@ var BUD_DAYS = 14, BLOOM_DAYS = 5;    // 畢業前 14 天開始長花苞；前 5
 var GRAD = new Date(2027, 5, 10);     // 畢業典禮日（暫定）：年, 月-1, 日
 var EXAM_DAYS = 2;                    // 會考天數（第一天起算，考完後顯示恭喜）
 var LAT = 22.78, LON = 120.50;        // 屏東縣里港鄉
+var FACING = 180;                     // 窗戶朝向的方位角（北=0、東=90、南=180、西=270）：決定真實風向在畫面上是往左吹還是往右吹
 // =================
 var NS = 'http://www.w3.org/2000/svg';
 function N(p, t, a){ var e = document.createElementNS(NS, t); for (var k in a) e.setAttribute(k, a[k]); p.appendChild(e); return e; }
@@ -55,6 +56,17 @@ function txt(p, s, cx, y, k, c){
     x += gw*k + k;
   }
 }
+
+// 效能小工具：pset 只在值改變時才寫 DOM；元素池讓每個 tick 重複使用同一批 <rect>，不用一直建立／銷毀
+function pset(e, k, v){ if (e['_'+k] !== v){ e['_'+k] = v; e.setAttribute(k, v); } }
+function mkPool(g){ return {g:g, a:[], n:0}; }
+function pr(p, x, y, w, h, c, o){
+  var e = p.a[p.n++]; if (!e){ e = N(p.g,'rect',{}); p.a.push(e); }
+  pset(e,'x',x); pset(e,'y',y); pset(e,'width',w); pset(e,'height',h); pset(e,'fill',c); pset(e,'opacity',o == null ? 1 : o);
+  if (e._hid){ e._hid = 0; e.removeAttribute('display'); }
+  return e;
+}
+function pend(p){ for (var i = p.n; i < p.a.length; i++){ var e = p.a[i]; if (!e._hid){ e._hid = 1; e.setAttribute('display','none'); } } p.n = 0; }
 
 // ---------- 教室 ----------
 var room = document.getElementById('room');
@@ -277,10 +289,10 @@ WIN.forEach(function(W, i){
     t.fl.forEach(function(f){ var x = tx+f.du; if (x < W.x-3 || x > W.x+W.w+3) return;
       s.fls.push({el:R(g,0,0,1,1,'#fff',0),el2:R(g,0,0,1,1,'#fff',0),el3:R(g,0,0,1,1,'#ffb347',0),x:x,y:W.y+t.cy+f.dv,th:f.th,sh:f.sh,hz:hz,sc:1-.4*t.d}); });
   });
-  s.pt = N(g,'g',{});
-  s.fw = N(g,'g',{}); s.fg = R(g,W.x,W.y,W.w,W.h,'#fff',0); s.sh = []; s.fp = []; s.fd = []; s.glow = 0; s.rd = []; s.rs = []; s.rr = [];
+  s.pt = N(g,'g',{}); s.ptp = mkPool(s.pt);
+  s.fw = N(g,'g',{}); s.fwp = mkPool(s.fw); s.fg = R(g,W.x,W.y,W.w,W.h,'#fff',0); s.sh = []; s.fp = []; s.fd = []; s.glow = 0; s.rd = []; s.rs = []; s.rr = [];
   s.fog = R(g,W.x,W.y,W.w,W.h,'#e6ebef',0);
-  s.rain = N(g,'g',{});
+  s.rain = N(g,'g',{}); s.rnp = mkPool(s.rain);
   s.flash = R(g,W.x,W.y,W.w,W.h,'#fff',0); s.flash.setAttribute('class','flash');
   S.push(s);
   var f = document.getElementById('frames'), b = '#6b4220', h = '#8a5a2b';
@@ -308,7 +320,7 @@ function flowerSet(f, bud, bloom, n){
 }
 
 // ---------- 時間與天氣 ----------
-var ptTimer = null, petals = [], gradForce = null, lastFk = '', nightN = 0;
+var ptTimer = null, petals = [], gradForce = null, lastFk = '', nightN = 0, lastBk = '', bandCols = [], lastNumKey = '', lastNyKey = '', clockKey = -1;
 var fwForce = false, fwTimer = null, FWC = ['#ff6fae','#5ce1e6','#ffd54a','#9fff7a','#ff9a4a','#c9a0ff'];
 var code = 0, sr = 6, ss = 18, force = null, KINDS = ['clear','part','over','fog','rain','storm'];
 function kind(c){ if(c>=95)return'storm'; if((c>=51&&c<=67)||(c>=80&&c<=82))return'rain'; if(c===45||c===48)return'fog'; if(c===3||(c>=71&&c<=77))return'over'; if(c===1||c===2)return'part'; return'clear'; }
@@ -318,6 +330,18 @@ function sky(h){
   if (h <= st[0][0] || h >= st[5][0]) return NIGHT;
   for (var i = 0; i < 5; i++) if (h < st[i+1][0]){ var t = (h-st[i][0])/(st[i+1][0]-st[i][0]), a = st[i][1], b = st[i+1][1];
     return {top:mix(a.top,b.top,t),hor:mix(a.hor,b.hor,t),n:a.n+(b.n-a.n)*t}; }
+}
+// 時鐘：時針、分針、秒針。只在「秒」改變時才重畫（每秒一次）
+function drawClock(){
+  var d = new Date(), sec = d.getSeconds(), key = d.getHours()*3600+d.getMinutes()*60+sec;
+  if (key === clockKey) return;
+  clockKey = key;
+  var h = d.getHours()+d.getMinutes()/60, a = (h%12)/12*Math.PI*2, m = (h%1)*Math.PI*2, sc = sec/60*Math.PI*2;
+  gHands.textContent = '';
+  line(gHands,cx,cy,cx+Math.sin(a)*6,cy-Math.cos(a)*6,'#222',2);
+  line(gHands,cx,cy,cx+Math.sin(m)*9,cy-Math.cos(m)*9,'#d9453d',1);
+  line(gHands,cx-Math.sin(sc)*2,cy+Math.cos(sc)*2,cx+Math.sin(sc)*10,cy-Math.cos(sc)*10,'#2f6bd1',1);   // 秒針（藍色，帶一小段尾巴）
+  R(gHands,cx-1,cy-1,2,2,'#222');   // 中心軸
 }
 function render(){
   var d = new Date(), h = d.getHours()+d.getMinutes()/60, k = force || kind(code), c = fwForce ? NIGHT : sky(h), n = c.n;
@@ -332,33 +356,35 @@ function render(){
   var petOn = gf ? gf === 'petal' : (+t0 === +GRAD), fk = Math.round(bp*300)+'|'+Math.round(bl*300)+'|'+Math.round(n*30), fchg = fk !== lastFk;
   lastFk = fk; nightN = n;
   var pos = 2+p*146, bu = pos < 59 ? pos : pos+13, bv = 50-Math.sin(Math.PI*p)*44;   // 太陽不會卡在兩扇窗之間被切成兩半：從左窗直接移到右窗
+  var bk = c.top+c.hor, bch = bk !== lastBk;   // 天空漸層顏色沒變就不重算、不重寫
+  if (bch){ lastBk = bk; bandCols = []; for (var bi = 0; bi < 19; bi++) bandCols.push(mix(c.top,c.hor,Math.min(1,bi/14))); }
   S.forEach(function(s){
     var W = s.W;
-    s.bands.forEach(function(r,i){ r.setAttribute('fill', mix(c.top,c.hor,Math.min(1,i/14))); });
-    s.stars.setAttribute('opacity', Math.max(0,n-.3)*((k==='clear'||k==='part')?1:.2));
-    s.body.setAttribute('transform','translate('+Math.round(W.x+bu-W.u0)+','+Math.round(W.y+bv)+')');
-    s.body.setAttribute('fill', day ? '#ffe46b' : '#f4f1d0'); s.body.setAttribute('opacity', dark ? .35 : 1);
-    s.c1.setAttribute('fill', cc); s.c2.setAttribute('fill', cc);
-    s.c1.setAttribute('opacity', k==='clear' ? 0 : (k==='fog' ? .5 : 1)); s.c2.setAttribute('opacity', dark ? 1 : 0);
-    s.mt.setAttribute('opacity', {clear:1,part:1,over:.6,rain:.35,storm:.3,fog:.25}[k]);
-    s.rain.setAttribute('opacity', (k==='rain'||k==='storm') ? 1 : 0);
-    s.fog.setAttribute('opacity', k==='fog' ? .7 : 0); s.flash.style.display = k==='storm' ? '' : 'none';
+    if (bch) s.bands.forEach(function(r,i){ r.setAttribute('fill', bandCols[i]); });
+    pset(s.stars,'opacity', Math.max(0,n-.3)*((k==='clear'||k==='part')?1:.2));
+    pset(s.body,'transform','translate('+Math.round(W.x+bu-W.u0)+','+Math.round(W.y+bv)+')');
+    pset(s.body,'fill', day ? '#ffe46b' : '#f4f1d0'); pset(s.body,'opacity', dark ? .35 : 1);
+    pset(s.c1,'fill', cc); pset(s.c2,'fill', cc);
+    pset(s.c1,'opacity', k==='clear' ? 0 : (k==='fog' ? .5 : 1)); pset(s.c2,'opacity', dark ? 1 : 0);
+    pset(s.mt,'opacity', {clear:1,part:1,over:.6,rain:.35,storm:.3,fog:.25}[k]);
+    pset(s.rain,'opacity', (k==='rain'||k==='storm') ? 1 : 0);
+    pset(s.fog,'opacity', k==='fog' ? .7 : 0); s.flash.style.display = k==='storm' ? '' : 'none';
     if (fchg){ s.parts.forEach(function(q){ q[0].setAttribute('fill', mix(q[1],q[2],n*q[3])); }); s.fls.forEach(function(f){ flowerSet(f,bp,bl,n); }); }
   });
   petSync(petOn); rainSync(k);
   document.getElementById('dim').setAttribute('opacity', (n*.38).toFixed(2));
-  gHands.textContent = '';
-  var a = (h%12)/12*Math.PI*2, m = (h%1)*Math.PI*2;
-  line(gHands,cx,cy,cx+Math.sin(a)*6,cy-Math.cos(a)*6,'#222',2); line(gHands,cx,cy,cx+Math.sin(m)*9,cy-Math.cos(m)*9,'#d9453d',1);
+  drawClock();
   var t0 = new Date(d.getFullYear(),d.getMonth(),d.getDate()), left = Math.round((TARGET-t0)/864e5);
-  gNum.textContent = ''; gBanner.textContent = ''; gNY.textContent = '';
+  var gl = Math.round((GRAD-t0)/864e5), numKey = left > 0 ? 'a'+left : (left > -EXAM_DAYS ? 'g' : 'e'+gl);
+  if (numKey !== lastNumKey){   // 日曆內容沒變就不重畫
+  lastNumKey = numKey; gNum.textContent = ''; gBanner.textContent = '';
   if (left > 0){ txt(gNum,String(left),cX+cW/2,cY+22,4,'#d9453d'); txt(gNum,'DAYS',cX+cW/2,cY+48,2,'#444'); }
   else if (left > -EXAM_DAYS){ txt(gNum,'GO!',cX+cW/2,cY+26,5,'#d9453d'); }
   else {
     R(gBanner,173,9,112,23,'#d9453d'); R(gBanner,173,9,112,2,'#f2c94c'); R(gBanner,173,30,112,2,'#f2c94c'); R(gBanner,185,0,2,9,'#8a5a2b'); R(gBanner,271,0,2,9,'#8a5a2b');
     N(gBanner,'text',{x:229,y:26,'text-anchor':'middle','font-size':16,fill:'#fff3c4','font-family':"DotGothic16,'Microsoft JhengHei','PingFang TC',sans-serif"}).textContent = '恭喜會考結束';
     // 會考結束後，日曆改成藍色的「畢業倒數」
-    var gl = Math.round((GRAD-t0)/864e5), mx = cX+cW/2;
+    var mx = cX+cW/2;
     R(gNum,cX,cY,cW,14,'#2f6bd1'); R(gNum,cX,cY+12,cW,2,'#1f4a9a');
     [8,24,40].forEach(function(o){ R(gNum,cX+o,cY-4,4,8,'#555'); R(gNum,cX+o,cY-4,4,2,'#888'); });
     R(gNum,mx-2,cY+2,4,1,'#fff'); R(gNum,mx-4,cY+3,8,1,'#fff'); R(gNum,mx-6,cY+4,12,1,'#fff'); R(gNum,mx-4,cY+5,8,1,'#fff'); R(gNum,mx-2,cY+6,4,1,'#fff');
@@ -367,24 +393,25 @@ function render(){
     else if (gl === 0){ txt(gNum,'GRAD',mx,cY+26,3,'#2f6bd1'); }
     else { txt(gNum,'END',mx,cY+26,4,'#4aa86b'); }
   }
+  }
   // 跨年倒數：每年自動重置，過了 1/1 就改數下一個 1/1
-  var Y = d.getFullYear(), isNY = d.getMonth()===0 && d.getDate()===1, cxs = sx+sw/2;
-  if (isNY){
-    txt(gNY,'HAPPY',cxs,sy+5,2,'#ffd54a'); txt(gNY,'NEW',cxs,sy+17,2,'#ffd54a'); txt(gNY,'YEAR',cxs,sy+29,2,'#ffd54a'); txt(gNY,String(Y),cxs,sy+42,2,'#9fb4ff');
-  } else if (d.getMonth()===11 && d.getDate()===31){
-    // 12/31 當天改成倒數小時
-    var msLeft = new Date(Y+1,0,1) - d;
-    txt(gNY,String(Y+1),cxs,sy+6,2,'#9fb4ff');
-    if (msLeft <= 60000){   // 最後 1 分鐘：改成秒
-      var sec = Math.max(1, Math.ceil(msLeft/1000));
-      txt(gNY,String(sec),cxs,sy+18,4,sec <= 10 ? '#ff4a4a' : '#ff6fae'); txt(gNY,'SEC',cxs,sy+40,2,'#5ce1e6');
+  var Y = d.getFullYear(), isNY = d.getMonth()===0 && d.getDate()===1, cxs = sx+sw/2, isD31 = d.getMonth()===11 && d.getDate()===31, msLeft = new Date(Y+1,0,1) - d;
+  var sec = Math.max(1, Math.ceil(msLeft/1000)), hrs = Math.max(1, Math.ceil(msLeft/36e5)), nyLeft = Math.round((new Date(Y+1,0,1)-t0)/864e5);
+  var nyKey = isNY ? 'N'+Y : (isD31 ? (msLeft <= 60000 ? 's'+sec : 'h'+hrs+'|'+Y) : 'd'+Y+'|'+nyLeft);
+  if (nyKey !== lastNyKey){   // 跨年牌內容沒變就不重畫
+    lastNyKey = nyKey; gNY.textContent = '';
+    if (isNY){
+      txt(gNY,'HAPPY',cxs,sy+5,2,'#ffd54a'); txt(gNY,'NEW',cxs,sy+17,2,'#ffd54a'); txt(gNY,'YEAR',cxs,sy+29,2,'#ffd54a'); txt(gNY,String(Y),cxs,sy+42,2,'#9fb4ff');
+    } else if (isD31){
+      txt(gNY,String(Y+1),cxs,sy+6,2,'#9fb4ff');   // 12/31 當天改成倒數小時
+      if (msLeft <= 60000){   // 最後 1 分鐘：改成秒
+        txt(gNY,String(sec),cxs,sy+18,4,sec <= 10 ? '#ff4a4a' : '#ff6fae'); txt(gNY,'SEC',cxs,sy+40,2,'#5ce1e6');
+      } else {
+        txt(gNY,String(hrs),cxs,sy+20,3,'#ff6fae'); txt(gNY,'HRS',cxs,sy+40,2,'#5ce1e6');
+      }
     } else {
-      var hrs = Math.max(1, Math.ceil(msLeft/36e5));
-      txt(gNY,String(hrs),cxs,sy+20,3,'#ff6fae'); txt(gNY,'HRS',cxs,sy+40,2,'#5ce1e6');
+      txt(gNY,String(Y+1),cxs,sy+6,2,'#9fb4ff'); txt(gNY,String(nyLeft),cxs,sy+20,3,'#ffd54a'); txt(gNY,'DAYS',cxs,sy+40,2,'#9fb4ff');
     }
-  } else {
-    var nyLeft = Math.round((new Date(Y+1,0,1)-t0)/864e5);
-    txt(gNY,String(Y+1),cxs,sy+6,2,'#9fb4ff'); txt(gNY,String(nyLeft),cxs,sy+20,3,'#ffd54a'); txt(gNY,'DAYS',cxs,sy+40,2,'#9fb4ff');
   }
   fwSync();
 }
@@ -394,13 +421,14 @@ function render(){
 function fwDot(s, x, y, c, life, z, vy){ s.fd.push({x:x,y:y,c:c,life:life,max:life,z:z||1,vy:vy||0}); }
 function fwLaunch(s, wait, type){
   var W = s.W;
-  type = type || (Math.random() < .5 ? 'palm' : 'peony');
+  type = type || (Math.random() < .15 ? 'palm' : 'peony');
   s.sh.push({x:W.x+20+Math.random()*(W.w-40), y:W.y+64, vx:(Math.random()-.5)*.3, vy:-(2.1+Math.random()*.5), ty:W.y+(type === 'palm' ? 26+Math.random()*6 : 14+Math.random()*16), wait:wait||0,
     type:type, c:FWC[Math.floor(Math.random()*FWC.length)]});
 }
 function fwBurst(s, h){
   var x = h.x, y = h.y, i, n, a, sp, c = h.c;
-  s.glow = 1; s.glowC = h.type === 'palm' ? '#ffd54a' : c;
+  var gc = h.type === 'palm' ? '#ffd54a' : c;   // 閃光是整個場景的光：兩扇窗一起亮（爆炸所在的窗稍強）
+  S.forEach(function(q){ q.glow = Math.max(q.glow, q === s ? 1 : .75); q.glowC = gc; });
   fwDot(s,x,y,'#ffffff',4,2); fwDot(s,x-2,y,'#ffffff',3); fwDot(s,x+3,y,'#ffffff',3); fwDot(s,x,y-2,'#ffffff',3); fwDot(s,x,y+3,'#ffffff',3);   // 爆炸瞬間的閃光
   if (h.type === 'palm'){
     n = 9;
@@ -439,19 +467,20 @@ function fwStep(s){
   });
   s.fd = s.fd.filter(function(d){ d.life--; d.y += d.vy; return d.life > 0; });
   if (s.fd.length > 700) s.fd.splice(0, s.fd.length-700);
-  s.glow = Math.max(0, s.glow-.2);
-  s.fg.setAttribute('fill', s.glowC || '#fff'); s.fg.setAttribute('opacity', (s.glow*.16).toFixed(3));
-  g.textContent = '';
+  s.glow = Math.max(0, s.glow-.17);
+  pset(s.fg,'fill',s.glowC || '#fff'); pset(s.fg,'opacity',+(s.glow*.055).toFixed(3));
   s.fd.forEach(function(d){
     var a = d.life/d.max;
-    R(g,Math.round(d.x),Math.round(d.y),d.z,d.z,d.c,a > .66 ? 1 : (a > .33 ? .6 : .3));
+    pr(s.fwp,Math.round(d.x),Math.round(d.y),d.z,d.z,d.c,a > .66 ? 1 : (a > .33 ? .6 : .3));
   });
   s.fp.forEach(function(p){
     var f = 1-Math.max(0,(p.age-p.max*.72)/(p.max*.28));
-    R(g,Math.round(p.x),Math.round(p.y),p.big?2:1,p.big?2:1,p.age < 4 ? '#ffffff' : p.c,f > .66 ? 1 : (f > .33 ? .6 : .3));
+    pr(s.fwp,Math.round(p.x),Math.round(p.y),p.big?2:1,p.big?2:1,p.age < 4 ? '#ffffff' : p.c,f > .66 ? 1 : (f > .33 ? .6 : .3));
   });
+  pend(s.fwp);
 }
 function fwTick(){
+  if (document.hidden) return;   // 分頁在背景時不模擬
   S.forEach(function(s){
     if (s.sh.length < 2 && Math.random() < .05) fwLaunch(s);
     fwStep(s);
@@ -459,13 +488,13 @@ function fwTick(){
 }
 function fwSalvo(){   // 倒數歸零的瞬間：兩扇窗同時連發一輪（先放棕櫚，再接牡丹）
   S.forEach(function(s, i){
-    ['palm','peony','palm','peony'].forEach(function(t, k){ fwLaunch(s, k*7+i*3, t); });
+    ['peony','peony','palm','peony'].forEach(function(t, k){ fwLaunch(s, k*7+i*3, t); });
   });
 }
 function fwSync(){
   var d = new Date(), on = fwForce || (d.getMonth()===0 && d.getDate()===1 && d.getHours()<1);
   if (on && !fwTimer){ S.forEach(function(s){ s.sh = []; s.fp = []; s.fd = []; s.glow = 0; }); fwTimer = setInterval(fwTick, 50); fwSalvo(); }
-  if (!on && fwTimer){ clearInterval(fwTimer); fwTimer = null; S.forEach(function(s){ s.fw.textContent = ''; s.sh = []; s.fp = []; s.fd = []; s.fg.setAttribute('opacity',0); }); }
+  if (!on && fwTimer){ clearInterval(fwTimer); fwTimer = null; S.forEach(function(s){ s.fwp.n = 0; pend(s.fwp); s.sh = []; s.fp = []; s.fd = []; s.fg.setAttribute('opacity',0); }); }
 }
 // 雨：每滴雨都是一個有速度的粒子
 //  ‧重力讓它加速，但空氣阻力讓它趨近「終端速度」（大滴／近的雨比較快）
@@ -473,15 +502,27 @@ function fwSync(){
 //  ‧有景深：遠的雨小而淡、落在草地較遠處；近的雨長而亮、落在較近處
 //  ‧落地會濺起幾顆往上拋的小水珠（受重力），近的雨還會在地面泛出一圈圈漣漪
 var rainTimer = null, rainK = '', rtk = 0;
-function rainWind(){ var st = rainK === 'storm'; return (st ? 1.15 : .45) + Math.sin(rtk/41)*.22 + Math.sin(rtk/13)*.1 + (st ? Math.sin(rtk/83)*.45 : 0); }
-function rainTick(){
+// 風：來自 Open-Meteo 的即時風速／風向／陣風。風向換算成「相對窗戶朝向」的左右分量，正＝往右吹
+var windT = null, windCur = null, windGust = 0;
+function windSet(spd, dir, gust){
+  windT = Math.max(-1.8, Math.min(1.8, -spd*Math.sin((dir-FACING)*Math.PI/180)/18));   // 風從 dir 方向吹來；18 km/h ≈ 畫面上 1 單位的橫向風
+  windGust = Math.max(0, (gust == null ? spd : gust)-spd)/18;                         // 陣風與平均風的差，決定忽強忽弱的幅度
+}
+function rainWind(){
+  var st = rainK === 'storm', tgt = windT == null ? (st ? 1.15 : .45) : windT, am = windT == null ? (st ? .5 : .2) : Math.min(.7, .08+windGust*.6);   // 還沒抓到資料時用預設值
+  windCur = windCur == null ? tgt : windCur+(tgt-windCur)*.02;   // 風有慣性：新數據進來時慢慢轉向／增減，不會瞬間跳變
+  return windCur + Math.sin(rtk/41)*am*.5 + Math.sin(rtk/13)*am*.25 + Math.sin(rtk/83)*am*.5;
+}
+function rainTick(quiet){
+  if (document.hidden && !quiet) return;
   var wd, st = rainK === 'storm', col = function(z){ return mix(mix('#98bde3','#e4f2ff',z),'#5c6c9c',nightN*.55); };
   rtk++; wd = rainWind();
+  var cols = [col(0),col(.34),col(.67),col(1)], cz = function(z){ return cols[Math.min(3,(z*4)|0)]; };   // 每個 tick 只算 4 種顏色
   S.forEach(function(s){
     var W = s.W, gb = W.y+64, rate = W.w/(st ? 9 : 20), n = Math.floor(rate)+(Math.random() < rate%1 ? 1 : 0), i, z, term, g = s.rain;
     for (i = 0; i < n; i++){
       z = Math.random(); term = 2.5+z*2.7;
-      s.rd.push({x:W.x-8-wd*26+Math.random()*(W.w+8+wd*26), y:W.y-6-Math.random()*10, vx:wd*.5, vy:term*.5, z:z, term:term, land:gb+1+z*10});
+      s.rd.push({x:W.x-8-Math.max(0,wd)*26+Math.random()*(W.w+16+Math.abs(wd)*26), y:W.y-6-Math.random()*10, vx:wd*.5, vy:term*.5, z:z, term:term, land:gb+1+z*10});
     }
     s.rd = s.rd.filter(function(d){
       d.vy += (d.term-d.vy)*.2;                           // 趨近終端速度
@@ -497,17 +538,18 @@ function rainTick(){
     });
     s.rs = s.rs.filter(function(p){ p.vy += .15; p.x += p.vx; p.y += p.vy; p.life--; return p.life > 0 && !(p.vy > 0 && p.y >= p.ly); });   // 水珠拋物線
     s.rr = s.rr.filter(function(r){ r.age++; return r.age < 9; });
-    g.textContent = '';
+    if (quiet) return;   // 預跑時不畫
     s.rr.forEach(function(r){   // 漣漪：扁扁的、越擴越大越淡
-      var rad = 1+Math.floor(r.age/3), o = (1-r.age/9)*.7, x = Math.round(r.x), y = Math.round(r.y), c = col(1);
-      R(g,x-rad,y,1,1,c,o); R(g,x+rad,y,1,1,c,o);
-      if (rad > 1){ R(g,x-rad+1,y-1,rad-1,1,c,o*.8); R(g,x+1,y-1,rad-1,1,c,o*.8); }
+      var rad = 1+Math.floor(r.age/3), o = (1-r.age/9)*.7, x = Math.round(r.x), y = Math.round(r.y), c = cols[3];
+      pr(s.rnp,x-rad,y,1,1,c,o); pr(s.rnp,x+rad,y,1,1,c,o);
+      if (rad > 1){ pr(s.rnp,x-rad+1,y-1,rad-1,1,c,o*.8); pr(s.rnp,x+1,y-1,rad-1,1,c,o*.8); }
     });
     s.rd.forEach(function(d){   // 雨絲：沿著速度方向拖一小段殘影（長度＝速度），斜的就拆成階梯狀小方塊
-      var L = Math.max(2,Math.round(d.vy*1.1)), dx = Math.round(d.vx*1.1), ns = Math.abs(dx)+1, sg = dx > 0 ? 1 : -1, sh = Math.ceil(L/ns), j, hx = Math.round(d.x), hy = Math.round(d.y), c = col(d.z), o = .4+d.z*.5;
-      for (j = 0; j < ns; j++){ var yy = hy-(j+1)*sh; if (yy+sh > d.land+1) sh = Math.max(1,d.land+1-yy); R(g,hx-sg*j,yy,1,sh,c,o); }
+      var L = Math.max(2,Math.round(d.vy*1.1)), dx = Math.round(d.vx*1.1), ns = Math.abs(dx)+1, sg = dx > 0 ? 1 : -1, sh = Math.ceil(L/ns), j, hx = Math.round(d.x), hy = Math.round(d.y), c = cz(d.z), o = .4+d.z*.5;
+      for (j = 0; j < ns; j++){ var yy = hy-(j+1)*sh; if (yy+sh > d.land+1) sh = Math.max(1,d.land+1-yy); pr(s.rnp,hx-sg*j,yy,1,sh,c,o); }
     });
-    s.rs.forEach(function(p){ R(g,Math.round(p.x),Math.round(p.y),1,1,col(1),.3+p.z*.3); });
+    s.rs.forEach(function(p){ pr(s.rnp,Math.round(p.x),Math.round(p.y),1,1,cols[3],.3+p.z*.3); });
+    pend(s.rnp);
   });
 }
 function rainSync(k){
@@ -516,29 +558,32 @@ function rainSync(k){
   if (on && !rainTimer){
     S.forEach(function(s){ s.rd = []; s.rs = []; s.rr = []; });
     rainTimer = setInterval(rainTick, 50);
-    for (i = 0; i < 24; i++) rainTick();   // 先跑一段，一開始畫面上就已經有雨
+    for (i = 0; i < 24; i++) rainTick(1);   // 先跑一段，一開始畫面上就已經有雨
   }
-  if (!on && rainTimer){ clearInterval(rainTimer); rainTimer = null; S.forEach(function(s){ s.rd = []; s.rs = []; s.rr = []; s.rain.textContent = ''; }); }
+  if (!on && rainTimer){ clearInterval(rainTimer); rainTimer = null; S.forEach(function(s){ s.rd = []; s.rs = []; s.rr = []; s.rnp.n = 0; pend(s.rnp); }); }
 }
 // 花瓣：畢業當天從鳳凰木飄落（按 G 鍵可預覽花苞→半開→盛開→花瓣）
 var PC = ['#ff4a3a','#ff8a3a','#d92b2b'];
 function petTick(){
-  if (petals.length < 46) TREES.forEach(function(t){ if (Math.random() < .45) petals.push({u:t.u+(Math.random()-.5)*t.rx*1.8,v:t.cy+t.ry*.2+Math.random()*t.ry*.7,ph:Math.random()*6.28,vy:.6+Math.random()*.7,sw:.35+Math.random()*.4,c:PC[Math.floor(Math.random()*3)]}); });
-  petals = petals.filter(function(q){ q.v += q.vy; q.ph += .22; q.u += Math.sin(q.ph)*q.sw+.12; return q.v < 70; });
+  if (document.hidden) return;
+  var pcs = PC.map(function(c){ return mix(c,'#2a1020',nightN*.6); });
+  if (petals.length < 46) TREES.forEach(function(t){ if (Math.random() < .45) petals.push({u:t.u+(Math.random()-.5)*t.rx*1.8,v:t.cy+t.ry*.2+Math.random()*t.ry*.7,ph:Math.random()*6.28,vy:.6+Math.random()*.7,sw:.35+Math.random()*.4,ci:Math.floor(Math.random()*3)}); });
+  petals = petals.filter(function(q){ q.v += q.vy; q.ph += .22; q.u += Math.sin(q.ph)*q.sw+.12+(windT == null ? 0 : windT*.35); return q.v < 70; });
   S.forEach(function(s){
-    var W = s.W; s.pt.textContent = '';
-    petals.forEach(function(q){ var x = Math.round(W.x+q.u-W.u0); if (x < W.x-2 || x > W.x+W.w) return; R(s.pt,x,Math.round(W.y+q.v),2,(Math.floor(q.ph)%2)?1:2,mix(q.c,'#2a1020',nightN*.6)); });
+    var W = s.W;
+    petals.forEach(function(q){ var x = Math.round(W.x+q.u-W.u0); if (x < W.x-2 || x > W.x+W.w) return; pr(s.ptp,x,Math.round(W.y+q.v),2,(Math.floor(q.ph)%2)?1:2,pcs[q.ci]); });
+    pend(s.ptp);
   });
 }
 function petSync(on){
   if (on && !ptTimer) ptTimer = setInterval(petTick, 100);
-  if (!on && ptTimer){ clearInterval(ptTimer); ptTimer = null; petals = []; S.forEach(function(s){ s.pt.textContent = ''; }); }
+  if (!on && ptTimer){ clearInterval(ptTimer); ptTimer = null; petals = []; S.forEach(function(s){ s.ptp.n = 0; pend(s.ptp); }); }
 }
 function hr(s){ var p = s.slice(11).split(':'); return +p[0]+(+p[1])/60; }
 function load(){
-  fetch('https://api.open-meteo.com/v1/forecast?latitude='+LAT+'&longitude='+LON+'&current=weather_code&daily=sunrise,sunset&timezone=auto&forecast_days=1')
+  fetch('https://api.open-meteo.com/v1/forecast?latitude='+LAT+'&longitude='+LON+'&current=weather_code,wind_speed_10m,wind_direction_10m,wind_gusts_10m&daily=sunrise,sunset&timezone=auto&forecast_days=1')
     .then(function(r){ return r.json(); })
-    .then(function(j){ code = j.current.weather_code; sr = hr(j.daily.sunrise[0]); ss = hr(j.daily.sunset[0]); render(); })
+    .then(function(j){ code = j.current.weather_code; windSet(j.current.wind_speed_10m, j.current.wind_direction_10m, j.current.wind_gusts_10m); sr = hr(j.daily.sunrise[0]); ss = hr(j.daily.sunset[0]); render(); })
     .catch(function(){});
 }
 // 按 W 鍵可預覽各種天氣，再按到最後會回到真實天氣
@@ -549,7 +594,7 @@ addEventListener('keydown', function(e){
   var i = force ? KINDS.indexOf(force)+1 : 0; force = i < KINDS.length ? KINDS[i] : null; render();
 });
 render(); load();
-setInterval(render, 500); setInterval(load, 900000);
+setInterval(function(){ if (!document.hidden) render(); }, 500); setInterval(function(){ if (!document.hidden) drawClock(); }, 200); setInterval(load, 300000);
 </script>
 </body>
 </html>
