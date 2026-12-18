@@ -10,17 +10,14 @@
 html,body{height:100%;margin:0;background:var(--bg);overflow:hidden}
 svg{position:fixed;left:0;top:0;width:100vw;height:100vh}
 @keyframes drift{from{transform:translateX(-36px)}to{transform:translateX(36px)}}
-@keyframes fall{from{transform:translateY(0)}to{transform:translateY(8px)}}
 @keyframes fl{0%,90%,94%,100%{opacity:0}92%,96%{opacity:.75}}
 .cl{animation:drift 50s steps(72) infinite alternate}.cl.b{animation-duration:70s;animation-direction:alternate-reverse}
-.rain{animation:fall .45s steps(4) infinite}
 .flash{animation:fl 7s infinite}
 </style>
 </head>
 <body>
 <svg id="s" viewBox="0 0 480 270" preserveAspectRatio="xMidYMid slice" shape-rendering="crispEdges">
 <defs>
-<pattern id="rp" width="8" height="8" patternUnits="userSpaceOnUse"><rect x="2" width="1" height="4" fill="#d6ecff"/><rect x="6" y="4" width="1" height="3" fill="#b9d8f5"/></pattern>
 <clipPath id="c1"><rect x="120" y="70" width="72" height="76"/></clipPath>
 <clipPath id="c2"><rect x="266" y="70" width="100" height="76"/></clipPath>
 </defs>
@@ -281,9 +278,9 @@ WIN.forEach(function(W, i){
       s.fls.push({el:R(g,0,0,1,1,'#fff',0),el2:R(g,0,0,1,1,'#fff',0),el3:R(g,0,0,1,1,'#ffb347',0),x:x,y:W.y+t.cy+f.dv,th:f.th,sh:f.sh,hz:hz,sc:1-.4*t.d}); });
   });
   s.pt = N(g,'g',{});
-  s.fw = N(g,'g',{});
+  s.fw = N(g,'g',{}); s.fg = R(g,W.x,W.y,W.w,W.h,'#fff',0); s.sh = []; s.fp = []; s.fd = []; s.glow = 0; s.rd = []; s.rs = []; s.rr = [];
   s.fog = R(g,W.x,W.y,W.w,W.h,'#e6ebef',0);
-  s.rain = R(g,W.x,W.y-8,W.w,W.h+8,'url(#rp)'); s.rain.setAttribute('class','rain');
+  s.rain = N(g,'g',{});
   s.flash = R(g,W.x,W.y,W.w,W.h,'#fff',0); s.flash.setAttribute('class','flash');
   S.push(s);
   var f = document.getElementById('frames'), b = '#6b4220', h = '#8a5a2b';
@@ -348,7 +345,7 @@ function render(){
     s.fog.setAttribute('opacity', k==='fog' ? .7 : 0); s.flash.style.display = k==='storm' ? '' : 'none';
     if (fchg){ s.parts.forEach(function(q){ q[0].setAttribute('fill', mix(q[1],q[2],n*q[3])); }); s.fls.forEach(function(f){ flowerSet(f,bp,bl,n); }); }
   });
-  petSync(petOn);
+  petSync(petOn); rainSync(k);
   document.getElementById('dim').setAttribute('opacity', (n*.38).toFixed(2));
   gHands.textContent = '';
   var a = (h%12)/12*Math.PI*2, m = (h%1)*Math.PI*2;
@@ -392,37 +389,136 @@ function render(){
   fwSync();
 }
 // 煙火：1/1 00:00～01:00 在窗外施放（按 F 鍵可預覽）
-function fwTick(){
-  var now = Date.now();
-  S.forEach(function(s){
-    var W = s.W; s.bursts = (s.bursts || []).filter(function(b){ return now-b.t < 2000; });
-    if (s.bursts.length < 2 && Math.random() < .3) s.bursts.push({t:now,x:Math.round(W.x+14+Math.random()*(W.w-28)),y:Math.round(W.y+10+Math.random()*26),c:FWC[Math.floor(Math.random()*FWC.length)],r:11+Math.floor(Math.random()*8)});
-    s.fw.textContent = '';
-    s.bursts.forEach(function(b){
-      var a = (now-b.t)/2000;
-      if (a < 0) return;
-      if (a < .2){ R(s.fw, b.x, Math.round(b.y+(1-a/.2)*34), 2, 3, '#ffffff'); return; }
-      var u = (a-.2)/.8, k = Math.min(1,u/.5), rad = b.r*(1-Math.pow(1-k,2)), fall = u > .5 ? (u-.5)*(u-.5)*44 : 0, fade = u < .6 ? 1 : 1-(u-.6)/.4;
-      var g = N(s.fw,'g',{fill:b.c,opacity:fade.toFixed(2)});
-      for (var i = 0; i < 12; i++){
-        var ang = i*Math.PI/6, ca = Math.cos(ang), sa = Math.sin(ang);
-        R(g, Math.round(b.x+ca*rad), Math.round(b.y+sa*rad+fall), 2, 2);
-        if (rad > 6) R(g, Math.round(b.x+ca*rad*.6), Math.round(b.y+sa*rad*.6+fall), 1, 1);
-      }
-    });
+// 粒子物理：火箭升空（拖著火花尾跡）→ 爆炸 → 每顆火星受重力、空氣阻力影響，並持續留下逐漸消失的尾跡
+// 兩種花型：peony＝球形牡丹；palm＝棕櫚／椰子樹葉（粗粗的金色弧線往外噴出，再被重力拉得下垂）
+function fwDot(s, x, y, c, life, z, vy){ s.fd.push({x:x,y:y,c:c,life:life,max:life,z:z||1,vy:vy||0}); }
+function fwLaunch(s, wait, type){
+  var W = s.W;
+  type = type || (Math.random() < .5 ? 'palm' : 'peony');
+  s.sh.push({x:W.x+20+Math.random()*(W.w-40), y:W.y+64, vx:(Math.random()-.5)*.3, vy:-(2.1+Math.random()*.5), ty:W.y+(type === 'palm' ? 26+Math.random()*6 : 14+Math.random()*16), wait:wait||0,
+    type:type, c:FWC[Math.floor(Math.random()*FWC.length)]});
+}
+function fwBurst(s, h){
+  var x = h.x, y = h.y, i, n, a, sp, c = h.c;
+  s.glow = 1; s.glowC = h.type === 'palm' ? '#ffd54a' : c;
+  fwDot(s,x,y,'#ffffff',4,2); fwDot(s,x-2,y,'#ffffff',3); fwDot(s,x+3,y,'#ffffff',3); fwDot(s,x,y-2,'#ffffff',3); fwDot(s,x,y+3,'#ffffff',3);   // 爆炸瞬間的閃光
+  if (h.type === 'palm'){
+    n = 9;
+    for (i = 0; i < n; i++){   // 一圈粗的主葉：向上扇形噴出，之後因重力下垂，像椰子樹的葉子
+      a = -Math.PI*(.06+.88*i/(n-1)) + (Math.random()-.5)*.12; sp = 1.1+Math.random()*.2;
+      s.fp.push({x:x,y:y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,dr:.972,g:.05,age:0,max:38+Math.floor(Math.random()*4),tl:17,tz:2,c:'#ffe27a',tc:'#ffb13b',big:1,mid:1,glit:1});
+    }
+    for (i = 0; i < 6; i++){   // 中心短短的小火星
+      a = Math.random()*6.283; sp = .35+Math.random()*.5;
+      s.fp.push({x:x,y:y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,dr:.95,g:.03,age:0,max:14,tl:5,c:'#fff3c4',tc:'#ffd54a',big:0,mid:0,glit:0});
+    }
+  } else {
+    n = 26;
+    for (i = 0; i < n; i++){   // 球形牡丹：速度有快有慢，才會是立體的球而不是一個圓圈
+      a = i/n*6.283 + Math.random()*.2; sp = (1.05+Math.random()*.65)*(i%2 ? .72 : 1);
+      s.fp.push({x:x,y:y,vx:Math.cos(a)*sp,vy:Math.sin(a)*sp,dr:.955,g:.02,age:0,max:24+Math.floor(Math.random()*6),tl:7,c:c,tc:c,big:1,mid:0,glit:Math.random()<.3?1:0});
+    }
+  }
+}
+function fwStep(s){
+  var g = s.fw;
+  s.sh = s.sh.filter(function(h){
+    if (h.wait > 0){ h.wait--; return true; }
+    h.x += h.vx; h.y += h.vy; h.vy += .03;
+    fwDot(s,h.x,h.y,'#ffe6b0',8); if (Math.random() < .6) fwDot(s,h.x+(Math.random()-.5)*2,h.y+2,'#ff9a4a',6);   // 升空尾跡
+    if (h.y <= h.ty || h.vy > -.35){ fwBurst(s,h); return false; }
+    return true;
+  });
+  s.fp = s.fp.filter(function(p){
+    p.age++; p.vx *= p.dr; p.vy = p.vy*p.dr + p.g;
+    p.x += p.vx; p.y += p.vy;
+    fwDot(s,p.x,p.y,p.tc,p.tl,p.tz);
+    if (p.mid) fwDot(s,p.x-p.vx*.5,p.y-p.vy*.5,p.tc,p.tl,p.tz);   // 補一個中間點，高速時尾跡才不會斷成一格一格
+    if (p.glit && p.age > p.max*.45 && Math.random() < .35) fwDot(s,p.x+(Math.random()-.5)*3,p.y+(Math.random()-.5)*3,'#fff3c4',11,1,.22);   // 閃閃落下的碎星
+    return p.age < p.max;
+  });
+  s.fd = s.fd.filter(function(d){ d.life--; d.y += d.vy; return d.life > 0; });
+  if (s.fd.length > 700) s.fd.splice(0, s.fd.length-700);
+  s.glow = Math.max(0, s.glow-.2);
+  s.fg.setAttribute('fill', s.glowC || '#fff'); s.fg.setAttribute('opacity', (s.glow*.16).toFixed(3));
+  g.textContent = '';
+  s.fd.forEach(function(d){
+    var a = d.life/d.max;
+    R(g,Math.round(d.x),Math.round(d.y),d.z,d.z,d.c,a > .66 ? 1 : (a > .33 ? .6 : .3));
+  });
+  s.fp.forEach(function(p){
+    var f = 1-Math.max(0,(p.age-p.max*.72)/(p.max*.28));
+    R(g,Math.round(p.x),Math.round(p.y),p.big?2:1,p.big?2:1,p.age < 4 ? '#ffffff' : p.c,f > .66 ? 1 : (f > .33 ? .6 : .3));
   });
 }
-function fwSalvo(){   // 倒數歸零的瞬間：兩扇窗同時連發一輪
-  var now = Date.now();
+function fwTick(){
+  S.forEach(function(s){
+    if (s.sh.length < 2 && Math.random() < .05) fwLaunch(s);
+    fwStep(s);
+  });
+}
+function fwSalvo(){   // 倒數歸零的瞬間：兩扇窗同時連發一輪（先放棕櫚，再接牡丹）
   S.forEach(function(s, i){
-    var W = s.W; s.bursts = s.bursts || [];
-    for (var k = 0; k < 4; k++) s.bursts.push({t:now+k*220+i*110,x:Math.round(W.x+14+Math.random()*(W.w-28)),y:Math.round(W.y+10+Math.random()*26),c:FWC[(k+i*2)%FWC.length],r:13+Math.floor(Math.random()*7)});
+    ['palm','peony','palm','peony'].forEach(function(t, k){ fwLaunch(s, k*7+i*3, t); });
   });
 }
 function fwSync(){
   var d = new Date(), on = fwForce || (d.getMonth()===0 && d.getDate()===1 && d.getHours()<1);
-  if (on && !fwTimer){ fwTimer = setInterval(fwTick, 100); fwSalvo(); }
-  if (!on && fwTimer){ clearInterval(fwTimer); fwTimer = null; S.forEach(function(s){ s.fw.textContent = ''; s.bursts = []; }); }
+  if (on && !fwTimer){ S.forEach(function(s){ s.sh = []; s.fp = []; s.fd = []; s.glow = 0; }); fwTimer = setInterval(fwTick, 50); fwSalvo(); }
+  if (!on && fwTimer){ clearInterval(fwTimer); fwTimer = null; S.forEach(function(s){ s.fw.textContent = ''; s.sh = []; s.fp = []; s.fd = []; s.fg.setAttribute('opacity',0); }); }
+}
+// 雨：每滴雨都是一個有速度的粒子
+//  ‧重力讓它加速，但空氣阻力讓它趨近「終端速度」（大滴／近的雨比較快）
+//  ‧風會把雨吹斜，陣風忽強忽弱，雨滴帶有慣性所以不是瞬間轉向
+//  ‧有景深：遠的雨小而淡、落在草地較遠處；近的雨長而亮、落在較近處
+//  ‧落地會濺起幾顆往上拋的小水珠（受重力），近的雨還會在地面泛出一圈圈漣漪
+var rainTimer = null, rainK = '', rtk = 0;
+function rainWind(){ var st = rainK === 'storm'; return (st ? 1.15 : .45) + Math.sin(rtk/41)*.22 + Math.sin(rtk/13)*.1 + (st ? Math.sin(rtk/83)*.45 : 0); }
+function rainTick(){
+  var wd, st = rainK === 'storm', col = function(z){ return mix(mix('#98bde3','#e4f2ff',z),'#5c6c9c',nightN*.55); };
+  rtk++; wd = rainWind();
+  S.forEach(function(s){
+    var W = s.W, gb = W.y+64, rate = W.w/(st ? 9 : 20), n = Math.floor(rate)+(Math.random() < rate%1 ? 1 : 0), i, z, term, g = s.rain;
+    for (i = 0; i < n; i++){
+      z = Math.random(); term = 2.5+z*2.7;
+      s.rd.push({x:W.x-8-wd*26+Math.random()*(W.w+8+wd*26), y:W.y-6-Math.random()*10, vx:wd*.5, vy:term*.5, z:z, term:term, land:gb+1+z*10});
+    }
+    s.rd = s.rd.filter(function(d){
+      d.vy += (d.term-d.vy)*.2;                           // 趨近終端速度
+      d.vx += (wd*(.55+.45*d.z)-d.vx)*.25;                 // 被風推著走，有慣性
+      d.x += d.vx; d.y += d.vy;
+      if (d.y >= d.land){
+        d.y = d.land;
+        if (d.z > .3 && (!st || Math.random() < .6)){ var m = (d.z > .7 ? 3 : 2), j; for (j = 0; j < m; j++) s.rs.push({x:d.x,y:d.land,ly:d.land,vx:(Math.random()-.5)*1.7+d.vx*.25,vy:-(.7+Math.random()*(.7+d.z)),life:12,z:d.z}); }
+        if (d.z > .55) s.rr.push({x:d.x,y:d.land,age:0});
+        return false;
+      }
+      return true;
+    });
+    s.rs = s.rs.filter(function(p){ p.vy += .15; p.x += p.vx; p.y += p.vy; p.life--; return p.life > 0 && !(p.vy > 0 && p.y >= p.ly); });   // 水珠拋物線
+    s.rr = s.rr.filter(function(r){ r.age++; return r.age < 9; });
+    g.textContent = '';
+    s.rr.forEach(function(r){   // 漣漪：扁扁的、越擴越大越淡
+      var rad = 1+Math.floor(r.age/3), o = (1-r.age/9)*.7, x = Math.round(r.x), y = Math.round(r.y), c = col(1);
+      R(g,x-rad,y,1,1,c,o); R(g,x+rad,y,1,1,c,o);
+      if (rad > 1){ R(g,x-rad+1,y-1,rad-1,1,c,o*.8); R(g,x+1,y-1,rad-1,1,c,o*.8); }
+    });
+    s.rd.forEach(function(d){   // 雨絲：沿著速度方向拖一小段殘影（長度＝速度），斜的就拆成階梯狀小方塊
+      var L = Math.max(2,Math.round(d.vy*1.1)), dx = Math.round(d.vx*1.1), ns = Math.abs(dx)+1, sg = dx > 0 ? 1 : -1, sh = Math.ceil(L/ns), j, hx = Math.round(d.x), hy = Math.round(d.y), c = col(d.z), o = .4+d.z*.5;
+      for (j = 0; j < ns; j++){ var yy = hy-(j+1)*sh; if (yy+sh > d.land+1) sh = Math.max(1,d.land+1-yy); R(g,hx-sg*j,yy,1,sh,c,o); }
+    });
+    s.rs.forEach(function(p){ R(g,Math.round(p.x),Math.round(p.y),1,1,col(1),.3+p.z*.3); });
+  });
+}
+function rainSync(k){
+  var on = (k === 'rain' || k === 'storm'), i;
+  rainK = k;
+  if (on && !rainTimer){
+    S.forEach(function(s){ s.rd = []; s.rs = []; s.rr = []; });
+    rainTimer = setInterval(rainTick, 50);
+    for (i = 0; i < 24; i++) rainTick();   // 先跑一段，一開始畫面上就已經有雨
+  }
+  if (!on && rainTimer){ clearInterval(rainTimer); rainTimer = null; S.forEach(function(s){ s.rd = []; s.rs = []; s.rr = []; s.rain.textContent = ''; }); }
 }
 // 花瓣：畢業當天從鳳凰木飄落（按 G 鍵可預覽花苞→半開→盛開→花瓣）
 var PC = ['#ff4a3a','#ff8a3a','#d92b2b'];
